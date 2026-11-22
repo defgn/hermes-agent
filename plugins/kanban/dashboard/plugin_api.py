@@ -47,6 +47,31 @@ router = APIRouter()
 _BOARD_Q = Query(None, description="Kanban board slug (omit for current)")
 
 
+def _session_db_ro():
+    """Legacy-compatible read-only handle on this profile's state.db.
+
+    LOCAL PATCH (2026-11-22): the v0.22 storage layer's Persistence handle no
+    longer forwards the raw ``_conn``, so every cost/usage endpoint 500s with
+    AttributeError. These call sites only read, so open the file directly,
+    read-only. REAPPLY after hermes updates clobber this file.
+    """
+    from hermes_constants import get_hermes_home
+
+    path = Path(get_hermes_home()) / "state.db"
+
+    class _Handle:
+        def __init__(self) -> None:
+            self._conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+
+        def close(self) -> None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    return _Handle()
+
+
 # --- Connection / board helpers ---------------------------------------------
 
 def _ws_upgrade_authorized(ws: WebSocket) -> bool:
@@ -199,9 +224,9 @@ def _session_cost_usd(session_id: Optional[str]) -> Optional[float]:
         return cached or None
     val = 0.0
     try:
-        from hermes_cli.web_server_sessions import _open_session_db_for_profile
+        from hermes_cli.web_server_sessions import _open_session_db_for_profile  # noqa: F401
 
-        db = _open_session_db_for_profile(None, read_only=True)
+        db = _session_db_ro()
         try:
             row = db._conn.execute(
                 "SELECT COALESCE(SUM(estimated_cost_usd), 0) "
@@ -1316,9 +1341,9 @@ def get_cost_trend(days: int = Query(7, ge=2, le=60), board: Optional[str] = Que
     def day_key(ts: float) -> str:
         return _dt.datetime.fromtimestamp(ts, tz).date().isoformat()
 
-    from hermes_cli.web_server_sessions import _open_session_db_for_profile
+    from hermes_cli.web_server_sessions import _open_session_db_for_profile  # noqa: F401
 
-    db = _open_session_db_for_profile(None, read_only=True)
+    db = _session_db_ro()
     try:
         main_rows = db._conn.execute(
             "SELECT model, started_at, estimated_cost_usd, "
@@ -1413,9 +1438,9 @@ def get_model_usage(board: Optional[str] = Query(None),
         is_current = True
         label = now.strftime("%B %Y")
 
-    from hermes_cli.web_server_sessions import _open_session_db_for_profile
+    from hermes_cli.web_server_sessions import _open_session_db_for_profile  # noqa: F401
 
-    db = _open_session_db_for_profile(None, read_only=True)
+    db = _session_db_ro()
     try:
         main_rows = db._conn.execute(
             "SELECT model, SUM(input_tokens), SUM(output_tokens), "
@@ -1535,9 +1560,9 @@ def get_agent_health(board: Optional[str] = Query(None)):
         pass
 
     # Sessions + API calls today
-    from hermes_cli.web_server_sessions import _open_session_db_for_profile
+    from hermes_cli.web_server_sessions import _open_session_db_for_profile  # noqa: F401
 
-    db = _open_session_db_for_profile(None, read_only=True)
+    db = _session_db_ro()
     try:
         day0 = _dt.datetime(now.year, now.month, now.day, tzinfo=tz).timestamp()
         row = db._conn.execute(
